@@ -1,0 +1,42 @@
+name: Deploy
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch: {}
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Set up SSH
+        run: |
+          mkdir -p ~/.ssh
+          echo "${{ secrets.DEPLOY_SSH_KEY }}" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          ssh-keyscan -H "${{ secrets.SERVER_HOST }}" >> ~/.ssh/known_hosts
+
+      - name: Build and restart service on server
+        run: |
+          ssh -i ~/.ssh/deploy_key "${{ secrets.SERVER_USER }}@${{ secrets.SERVER_HOST }}" 'bash -s' <<'REMOTE'
+          set -euo pipefail
+
+          cd /home/ubuntu/payment-system-workspace
+          git fetch origin main
+          git reset --hard origin/main
+          git submodule sync --recursive
+          git submodule update --init --recursive
+
+          export NVM_DIR="$HOME/.nvm"
+          [ -s "$NVM_DIR/nvm.sh" ] && \. "$NVM_DIR/nvm.sh"
+          nvm use 20
+
+          (cd front/admin && npm install && npm run build)
+
+          source "$HOME/.cargo/env"
+          cargo build --release --workspace
+
+          sudo systemctl restart payment.service
+          sleep 2
+          sudo systemctl is-active payment.service
+          REMOTE
