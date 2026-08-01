@@ -1,0 +1,12 @@
+[submodule "back/stripe-payment"]
+	path = back/stripe-payment
+	url = git@github.com:BH-World/stripe-payment.git
+[submodule "back/common"]
+	path = back/common
+	url = git@github.com:BH-World/common.git
+[submodule "back/paypal"]
+	path = back/paypal
+	url = git@github.com:BH-World/paypal.git
+[submodule "back/product"]
+	path = back/product
+	url = git@github.com:BH-World/product.git

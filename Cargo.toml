@@ -1,0 +1,36 @@
+[package]
+name = "payment_service"
+version = "0.1.0"
+edition = "2024"
+
+[workspace]
+members = [
+    "back/stripe-payment",
+    "back/paypal",
+    "back/common",
+    "back/product"
+]
+resolver = "2"
+
+[dependencies]
+stripe-payment = { path = "back/stripe-payment" }
+paypal-payment = { path = "back/paypal" }
+common = { path = "back/common" }
+product = { path = "back/product" }
+dotenvy = "0.15.7"
+tokio = "1.53.1"
+axum = "0.8"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+hmac = "0.12"
+sha2 = "0.10"
+base64 = "0.22"
+tower-http = { version = "0.6", features = ["fs"] }
+
+# stripe-payment's own Cargo.toml depends on `common` via git (its own
+# standalone-repo convention) — without this patch it would resolve to a
+# second, nominally-different copy of the `common` crate than the one every
+# other workspace member uses via path, breaking any cross-crate trait bound
+# (e.g. DbMigration) between them.
+[patch."ssh://git@github.com/BH-World/common.git"]
+common = { path = "back/common" }
