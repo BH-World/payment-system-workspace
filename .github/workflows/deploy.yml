@@ -19,14 +19,14 @@ jobs:
           ssh-keyscan -H github.com >> ~/.ssh/known_hosts
           ssh-keyscan -H "${{ secrets.SERVER_HOST }}" >> ~/.ssh/known_hosts
 
-      - name: Debug SSH auth to GitHub
-        run: ssh -vT git@github.com -i ~/.ssh/deploy_key -o StrictHostKeyChecking=no 2>&1 | tail -40 || true
+      - name: Route git@github.com submodule URLs over HTTPS with a token
+        run: git config --global url."https://x-access-token:${{ secrets.GH_PAT }}@github.com/".insteadOf "git@github.com:"
 
       - name: Checkout with submodules
         uses: actions/checkout@v4
         with:
           submodules: recursive
-          ssh-key: ${{ secrets.DEPLOY_SSH_KEY }}
+          token: ${{ secrets.GH_PAT }}
 
       # This crate's dependency graph (async-stripe's "billing" feature
       # transitively forces its "full" feature) needs >1.6GB just for one
