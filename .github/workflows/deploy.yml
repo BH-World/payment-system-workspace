@@ -6,7 +6,7 @@ on:
   workflow_dispatch: {}
 
 jobs:
-  deploy:
+  build-and-deploy:
     runs-on: ubuntu-latest
     steps:
       - name: Set up SSH
@@ -16,28 +16,64 @@ jobs:
           ${{ secrets.DEPLOY_SSH_KEY }}
           KEYEOF
           chmod 600 ~/.ssh/deploy_key
+          ssh-keyscan -H github.com >> ~/.ssh/known_hosts
           ssh-keyscan -H "${{ secrets.SERVER_HOST }}" >> ~/.ssh/known_hosts
 
-      - name: Build and restart service on server
+      - name: Checkout with submodules
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          ssh-key: ${{ secrets.DEPLOY_SSH_KEY }}
+
+      # This crate's dependency graph (async-stripe's "billing" feature
+      # transitively forces its "full" feature) needs >1.6GB just for one
+      # rustc process to compile it - too heavy for the small target VPS,
+      # which OOM-killed twice trying it (even with swap added). Built here
+      # on the GH-hosted runner instead and shipped as a plain binary.
+      - name: Set up Rust
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+
+      - name: Cache cargo registry and build artifacts
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: cargo-${{ runner.os }}-
+
+      - name: Build backend (release)
+        run: cargo build --release --workspace
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Build frontend
+        run: |
+          cd front/admin
+          npm install
+          npm run build
+
+      - name: Ship binary and frontend build to server
+        run: |
+          ssh -i ~/.ssh/deploy_key "${{ secrets.SERVER_USER }}@${{ secrets.SERVER_HOST }}" \
+            "mkdir -p /home/ubuntu/payment-system-workspace/front/admin"
+          scp -i ~/.ssh/deploy_key target/release/payment_service \
+            "${{ secrets.SERVER_USER }}@${{ secrets.SERVER_HOST }}:/home/ubuntu/payment-system-workspace/target/release/payment_service.new"
+          rsync -avz --delete -e "ssh -i ~/.ssh/deploy_key" front/admin/dist/ \
+            "${{ secrets.SERVER_USER }}@${{ secrets.SERVER_HOST }}:/home/ubuntu/payment-system-workspace/front/admin/dist/"
+
+      - name: Swap in new binary and restart service
         run: |
           ssh -i ~/.ssh/deploy_key "${{ secrets.SERVER_USER }}@${{ secrets.SERVER_HOST }}" 'bash -s' <<'REMOTE'
           set -euo pipefail
-
-          cd /home/ubuntu/payment-system-workspace
-          git fetch origin main
-          git reset --hard origin/main
-          git submodule sync --recursive
-          git submodule update --init --recursive
-
-          export NVM_DIR="$HOME/.nvm"
-          [ -s "$NVM_DIR/nvm.sh" ] && \. "$NVM_DIR/nvm.sh"
-          nvm use 20
-
-          (cd front/admin && npm install && npm run build)
-
-          source "$HOME/.cargo/env"
-          cargo build --release --workspace
-
+          mkdir -p /home/ubuntu/payment-system-workspace/target/release
+          mv /home/ubuntu/payment-system-workspace/target/release/payment_service.new /home/ubuntu/payment-system-workspace/target/release/payment_service
+          chmod +x /home/ubuntu/payment-system-workspace/target/release/payment_service
           sudo systemctl restart payment.service
           sleep 2
           sudo systemctl is-active payment.service
