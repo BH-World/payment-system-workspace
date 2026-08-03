@@ -4,6 +4,7 @@ import { AuthProvider, RequireAuth, useAuth } from './auth';
 import Login from './pages/Login';
 import Products from './pages/Products';
 import Purchases from './pages/Purchases';
+import Store from './pages/Store';
 import Subscriptions from './pages/Subscriptions';
 
 function NavLink({ to, children }: { to: string; children: ReactNode }) {
@@ -25,6 +26,7 @@ function Layout({ children }: { children: ReactNode }) {
         <NavLink to="/products">Products</NavLink>
         <NavLink to="/purchases">Purchases</NavLink>
         <NavLink to="/subscriptions">Subscriptions</NavLink>
+        <Link to="/store">View store</Link>
         <button className="logout" onClick={logout}>
           Log out
         </button>
@@ -47,6 +49,7 @@ export default function App() {
     <BrowserRouter>
       <AuthProvider>
         <Routes>
+          <Route path="/store" element={<Store />} />
           <Route path="/login" element={<Login />} />
           <Route
             path="/products"
@@ -72,7 +75,8 @@ export default function App() {
               </Protected>
             }
           />
-          <Route path="*" element={<Navigate to="/products" replace />} />
+          <Route path="/" element={<Navigate to="/store" replace />} />
+          <Route path="*" element={<Navigate to="/store" replace />} />
         </Routes>
       </AuthProvider>
     </BrowserRouter>

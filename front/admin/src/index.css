@@ -259,6 +259,62 @@ label.checkbox-label {
   border-color: var(--danger);
 }
 
+/* Store */
+.store-page {
+  min-height: 100vh;
+  display: flex;
+  flex-direction: column;
+}
+
+.store-admin-link {
+  margin-left: auto;
+}
+
+.store-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  gap: 16px;
+}
+
+.store-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.store-card-image {
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  object-fit: cover;
+  border-radius: 6px;
+}
+
+.store-card-desc {
+  color: var(--text-muted);
+  font-size: 13px;
+  margin: 0;
+}
+
+.store-card-price {
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--text-h);
+  margin: 0;
+}
+
+.store-card-price .text-muted {
+  font-weight: 400;
+  color: var(--text-muted);
+  font-size: 13px;
+}
+
+.store-card-form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: auto;
+}
+
 /* Login */
 .login-page {
   min-height: 100vh;
