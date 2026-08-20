@@ -32,6 +32,12 @@ async fn main() {
         std::env::var("PAYPAL_CLIENT_SECRET").expect("PAYPAL_CLIENT_SECRET must be set");
     let paypal_webhook_id =
         std::env::var("PAYPAL_WEBHOOK_ID").expect("PAYPAL_WEBHOOK_ID must be set");
+    // PayPalGateway defaults to the Sandbox API; set PAYPAL_LIVE_MODE=true to
+    // point it at live PayPal once real (non-sandbox) credentials and a live
+    // webhook are configured.
+    let paypal_live_mode = std::env::var("PAYPAL_LIVE_MODE")
+        .map(|v| v == "true")
+        .unwrap_or(false);
     let admin_username = std::env::var("ADMIN_USERNAME").expect("ADMIN_USERNAME must be set");
     let admin_password = std::env::var("ADMIN_PASSWORD").expect("ADMIN_PASSWORD must be set");
     let admin_token_secret =
@@ -58,8 +64,17 @@ async fn main() {
     let stripe_http =
         PaymentHttpPresenter::new(Arc::new(stripe_service), stripe_webhook_secret.clone());
 
+    let new_paypal_gateway = |client_id: String, client_secret: String| {
+        let gateway = PayPalGateway::new(client_id, client_secret);
+        if paypal_live_mode {
+            gateway.with_base_url("https://api-m.paypal.com".to_string())
+        } else {
+            gateway
+        }
+    };
+
     let paypal_standalone_gateway =
-        PayPalGateway::new(paypal_client_id.clone(), paypal_client_secret.clone());
+        new_paypal_gateway(paypal_client_id.clone(), paypal_client_secret.clone());
     let paypal_http =
         PayPalHttpPresenter::new(Arc::new(paypal_standalone_gateway), paypal_webhook_id.clone());
 
@@ -67,7 +82,7 @@ async fn main() {
         pool,
         StripeGateway::new(stripe_secret_key.clone()),
         StripeRecurringBillingGateway::new(stripe_secret_key),
-        PayPalGateway::new(paypal_client_id, paypal_client_secret),
+        new_paypal_gateway(paypal_client_id, paypal_client_secret),
     );
     let product_http = ProductHttpPresenter::new(
         Arc::new(product_service),
