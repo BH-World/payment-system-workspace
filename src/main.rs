@@ -3,7 +3,13 @@ mod admin_auth;
 use std::sync::Arc;
 
 use admin_auth::AdminAuthConfig;
-use axum::{Router, middleware, routing::post};
+use axum::{
+    Router,
+    http::StatusCode,
+    middleware,
+    response::{IntoResponse, Response},
+    routing::post,
+};
 use common::migration::DbMigration;
 use common::{SQLConnector, start_http_server};
 use paypal_payment::{PayPalGateway, PayPalHttpPresenter};
@@ -120,6 +126,24 @@ async fn main() {
     // JSON API of the same name.
     let spa = ServeDir::new("front/admin/dist")
         .not_found_service(ServeFile::new("front/admin/dist/index.html"));
+    // ServeDir::not_found_service serves index.html's *body* correctly but
+    // still reports the 404 status from the failed lookup that triggered it
+    // — a client-side route like /products or a hard refresh on one would
+    // otherwise come back as an HTTP 404 (breaking crawlers, uptime checks,
+    // and any fetch().ok check) despite rendering fine in a browser. Every
+    // path reaching this fallback is a legitimate SPA route, so 200 is
+    // always the correct status here.
+    let spa = tower::service_fn(move |req| {
+        let mut spa = spa.clone();
+        async move {
+            let response = tower::Service::call(&mut spa, req).await?;
+            let mut response: Response = response.into_response();
+            if response.status() == StatusCode::NOT_FOUND {
+                *response.status_mut() = StatusCode::OK;
+            }
+            Ok::<_, std::convert::Infallible>(response)
+        }
+    });
 
     let app = Router::new().nest("/api", api).fallback_service(spa);
 
