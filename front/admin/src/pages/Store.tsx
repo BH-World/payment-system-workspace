@@ -34,8 +34,31 @@ export default function Store() {
   const [buying, setBuying] = useState<string | null>(null);
   const [buyState, setBuyState] = useState<Record<string, BuyState>>({});
   const [searchParams] = useSearchParams();
+  const [paypalCapture, setPaypalCapture] = useState<'pending' | 'completed' | 'failed' | null>(null);
 
   const status = searchParams.get('status');
+  // PayPal appends its order id as `token` on the return redirect — Orders
+  // API purchases aren't captured (actually charged) until we call back
+  // with it, unlike Stripe Checkout which captures automatically.
+  const paypalOrderToken = searchParams.get('token');
+
+  useEffect(() => {
+    if (status !== 'success' || !paypalOrderToken) return;
+    let cancelled = false;
+    setPaypalCapture('pending');
+    api
+      .post<{ status: string }>(`/products/purchases/paypal/${paypalOrderToken}/capture`)
+      .then((purchase) => {
+        if (!cancelled) setPaypalCapture(purchase.status === 'Completed' ? 'completed' : 'failed');
+      })
+      .catch(() => {
+        if (!cancelled) setPaypalCapture('failed');
+      });
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [status, paypalOrderToken]);
 
   useEffect(() => {
     const load = async () => {
@@ -102,10 +125,15 @@ export default function Store() {
   };
 
   const banner = useMemo(() => {
+    if (status === 'success' && paypalOrderToken) {
+      if (paypalCapture === 'completed') return { kind: 'success', text: 'Payment completed — thank you!' };
+      if (paypalCapture === 'failed') return { kind: 'cancel', text: 'PayPal payment could not be completed.' };
+      return { kind: 'success', text: 'Finalizing your PayPal payment…' };
+    }
     if (status === 'success') return { kind: 'success', text: 'Checkout started — complete payment to finish your order.' };
     if (status === 'cancel') return { kind: 'cancel', text: 'Checkout was canceled.' };
     return null;
-  }, [status]);
+  }, [status, paypalOrderToken, paypalCapture]);
 
   return (
     <div className="store-page">
