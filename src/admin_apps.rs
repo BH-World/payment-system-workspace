@@ -1,7 +1,12 @@
 //! Admin console endpoints for managing the app registry.
 //!
 //! Mounted behind the same admin auth as the rest of `/api/admin`, and
-//! deliberately the only way an app gets created: there is no self-signup.
+//! deliberately the only way an *integrator* app gets created: there is no
+//! self-signup for that population. Seller-kind apps are the one exception
+//! -- `SellerService::signup` (see `crate::sellers`) provisions one
+//! automatically per seller, entirely outside this module; `list_apps`
+//! below filters them out by default so they don't read as unreviewed
+//! integrator apps.
 
 use axum::{
     Json, Router,
@@ -15,7 +20,7 @@ use serde_json::json;
 use sqlx::PgPool;
 use uuid::Uuid;
 
-use crate::apps::{AppRegistryError, AppService, CreateAppRequest, UpdateAppRequest};
+use crate::apps::{AppKind, AppRegistryError, AppService, CreateAppRequest, UpdateAppRequest};
 
 #[derive(Clone)]
 struct AdminAppsState {
@@ -32,10 +37,27 @@ pub fn routes(apps: AppService, pool: PgPool) -> Router {
         .with_state(AdminAppsState { apps, pool })
 }
 
+#[derive(Debug, Deserialize)]
+struct ListAppsQuery {
+    /// Defaults to `integrator`: seller-provisioned rows (one per signup,
+    /// see `crate::sellers`) are a different population from the
+    /// deliberately-vetted apps this console exists to manage, and would
+    /// otherwise drown them out. Pass `?kind=seller` or `?kind=all` to see
+    /// the rest.
+    kind: Option<String>,
+}
+
 async fn list_apps(
     State(state): State<AdminAppsState>,
+    Query(query): Query<ListAppsQuery>,
 ) -> Result<Json<serde_json::Value>, AdminAppsError> {
-    let apps = state.apps.list().await?;
+    let kind_filter = match query.kind.as_deref() {
+        Some("seller") => Some(AppKind::Seller),
+        Some("all") => None,
+        Some("integrator") | None => Some(AppKind::Integrator),
+        Some(_) => Some(AppKind::Integrator),
+    };
+    let apps = state.apps.list(kind_filter).await?;
     Ok(Json(json!({
         "apps": apps,
         "count": apps.len(),

@@ -139,6 +139,9 @@ export default function Store() {
     <div className="store-page">
       <nav className="nav">
         <span className="brand">hb-world store</span>
+        <Link to="/signup" className="store-admin-link">
+          Sell your own products
+        </Link>
         <Link to="/login" className="store-admin-link">
           Admin
         </Link>
