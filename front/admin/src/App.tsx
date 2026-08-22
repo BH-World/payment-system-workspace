@@ -1,6 +1,7 @@
 import type { ReactNode } from 'react';
 import { BrowserRouter, Link, Navigate, Route, Routes, useLocation } from 'react-router-dom';
 import { AuthProvider, RequireAuth, useAuth } from './auth';
+import Apps from './pages/Apps';
 import Login from './pages/Login';
 import Products from './pages/Products';
 import Purchases from './pages/Purchases';
@@ -23,6 +24,7 @@ function Layout({ children }: { children: ReactNode }) {
     <div className="app">
       <nav className="nav">
         <span className="brand">hb-world admin</span>
+        <NavLink to="/apps">Apps</NavLink>
         <NavLink to="/products">Products</NavLink>
         <NavLink to="/purchases">Purchases</NavLink>
         <NavLink to="/subscriptions">Subscriptions</NavLink>
@@ -51,6 +53,14 @@ export default function App() {
         <Routes>
           <Route path="/store" element={<Store />} />
           <Route path="/login" element={<Login />} />
+          <Route
+            path="/apps"
+            element={
+              <Protected>
+                <Apps />
+              </Protected>
+            }
+          />
           <Route
             path="/products"
             element={

@@ -240,7 +240,8 @@ label.checkbox-label {
 }
 
 .badge-active,
-.badge-completed {
+.badge-completed,
+.badge-delivered {
   color: #1a7f37;
   border-color: #1a7f37;
 }
@@ -254,6 +255,7 @@ label.checkbox-label {
 .badge-canceled,
 .badge-archived,
 .badge-expired,
+.badge-disabled,
 .badge-pastdue {
   color: var(--danger);
   border-color: var(--danger);

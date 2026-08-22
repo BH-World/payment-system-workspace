@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { api, ApiError } from '../api';
 import { useAuth } from '../auth';
+import { useApps } from '../useApps';
 import type { PaymentProvider, ProductSubscription, SubscriptionStatus } from '../types';
 
 const STATUSES: SubscriptionStatus[] = ['Pending', 'Active', 'PastDue', 'Canceled', 'Expired'];
@@ -8,11 +9,13 @@ const PROVIDERS: PaymentProvider[] = ['Stripe', 'Paypal'];
 
 export default function Subscriptions() {
   const { logout } = useAuth();
+  const { apps, appName } = useApps();
   const [subscriptions, setSubscriptions] = useState<ProductSubscription[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [status, setStatus] = useState<SubscriptionStatus | ''>('');
   const [provider, setProvider] = useState<PaymentProvider | ''>('');
+  const [appId, setAppId] = useState('');
 
   const load = async () => {
     setLoading(true);
@@ -21,6 +24,7 @@ export default function Subscriptions() {
       const params = new URLSearchParams();
       if (status) params.set('status', status);
       if (provider) params.set('provider', provider);
+      if (appId) params.set('app_id', appId);
       const query = params.toString();
       const data = await api.get<{ subscriptions: ProductSubscription[] }>(
         `/admin/subscriptions${query ? `?${query}` : ''}`,
@@ -40,7 +44,7 @@ export default function Subscriptions() {
   useEffect(() => {
     load();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [status, provider]);
+  }, [status, provider, appId]);
 
   return (
     <div>
@@ -49,6 +53,17 @@ export default function Subscriptions() {
       </div>
 
       <div className="filters">
+        <label>
+          App
+          <select value={appId} onChange={(e) => setAppId(e.target.value)}>
+            <option value="">All</option>
+            {apps.map((app) => (
+              <option key={app.id} value={app.id}>
+                {app.name}
+              </option>
+            ))}
+          </select>
+        </label>
         <label>
           Status
           <select value={status} onChange={(e) => setStatus(e.target.value as SubscriptionStatus | '')}>
@@ -82,6 +97,8 @@ export default function Subscriptions() {
           <thead>
             <tr>
               <th>Subscription</th>
+              <th>App</th>
+              <th>User</th>
               <th>Product</th>
               <th>Provider</th>
               <th>Provider sub id</th>
@@ -94,6 +111,8 @@ export default function Subscriptions() {
             {subscriptions.map((subscription) => (
               <tr key={subscription.id}>
                 <td className="mono">{subscription.id}</td>
+                <td>{appName(subscription.app_id)}</td>
+                <td className="mono">{subscription.user_id}</td>
                 <td className="mono">{subscription.product_id}</td>
                 <td>{subscription.payment_provider}</td>
                 <td className="mono">{subscription.provider_subscription_id ?? '—'}</td>
@@ -112,7 +131,7 @@ export default function Subscriptions() {
             ))}
             {subscriptions.length === 0 && (
               <tr>
-                <td colSpan={7}>No subscriptions yet.</td>
+                <td colSpan={9}>No subscriptions yet.</td>
               </tr>
             )}
           </tbody>

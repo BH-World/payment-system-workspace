@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { api, ApiError } from '../api';
 import { useAuth } from '../auth';
+import { useApps } from '../useApps';
 import type { PaymentProvider, ProductPurchase, PurchaseStatus } from '../types';
 
 const STATUSES: PurchaseStatus[] = ['Pending', 'Completed', 'Failed', 'Canceled', 'Refunded'];
@@ -8,11 +9,13 @@ const PROVIDERS: PaymentProvider[] = ['Stripe', 'Paypal'];
 
 export default function Purchases() {
   const { logout } = useAuth();
+  const { apps, appName } = useApps();
   const [purchases, setPurchases] = useState<ProductPurchase[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [status, setStatus] = useState<PurchaseStatus | ''>('');
   const [provider, setProvider] = useState<PaymentProvider | ''>('');
+  const [appId, setAppId] = useState('');
 
   const load = async () => {
     setLoading(true);
@@ -21,6 +24,7 @@ export default function Purchases() {
       const params = new URLSearchParams();
       if (status) params.set('status', status);
       if (provider) params.set('provider', provider);
+      if (appId) params.set('app_id', appId);
       const query = params.toString();
       const data = await api.get<{ purchases: ProductPurchase[] }>(
         `/admin/purchases${query ? `?${query}` : ''}`,
@@ -40,7 +44,7 @@ export default function Purchases() {
   useEffect(() => {
     load();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [status, provider]);
+  }, [status, provider, appId]);
 
   return (
     <div>
@@ -49,6 +53,17 @@ export default function Purchases() {
       </div>
 
       <div className="filters">
+        <label>
+          App
+          <select value={appId} onChange={(e) => setAppId(e.target.value)}>
+            <option value="">All</option>
+            {apps.map((app) => (
+              <option key={app.id} value={app.id}>
+                {app.name}
+              </option>
+            ))}
+          </select>
+        </label>
         <label>
           Status
           <select value={status} onChange={(e) => setStatus(e.target.value as PurchaseStatus | '')}>
@@ -82,6 +97,8 @@ export default function Purchases() {
           <thead>
             <tr>
               <th>Purchase</th>
+              <th>App</th>
+              <th>User</th>
               <th>Product</th>
               <th>Qty</th>
               <th>Total</th>
@@ -94,6 +111,8 @@ export default function Purchases() {
             {purchases.map((purchase) => (
               <tr key={purchase.id}>
                 <td className="mono">{purchase.id}</td>
+                <td>{appName(purchase.app_id)}</td>
+                <td className="mono">{purchase.user_id}</td>
                 <td className="mono">{purchase.product_id}</td>
                 <td>{purchase.quantity}</td>
                 <td>
@@ -108,7 +127,7 @@ export default function Purchases() {
             ))}
             {purchases.length === 0 && (
               <tr>
-                <td colSpan={7}>No purchases yet.</td>
+                <td colSpan={9}>No purchases yet.</td>
               </tr>
             )}
           </tbody>

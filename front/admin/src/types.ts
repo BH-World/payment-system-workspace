@@ -12,6 +12,7 @@ export type SubscriptionStatus = 'Pending' | 'Active' | 'PastDue' | 'Canceled' |
 
 export interface Product {
   id: string;
+  app_id: string;
   name: string;
   description: string | null;
   price: number;
@@ -31,6 +32,9 @@ export interface Product {
 }
 
 export interface CreateProductInput {
+  // Which app owns the product. Admin-only: an app creating its own
+  // product through /api/v1 gets this from its API key instead.
+  app_id: string;
   name: string;
   description: string | null;
   price: number;
@@ -47,6 +51,7 @@ export interface CreateProductInput {
 
 export interface ProductPurchase {
   id: string;
+  app_id: string;
   product_id: string;
   user_id: string;
   payment_provider: PaymentProvider;
@@ -63,6 +68,7 @@ export interface ProductPurchase {
 
 export interface ProductSubscription {
   id: string;
+  app_id: string;
   product_id: string;
   user_id: string;
   payment_provider: PaymentProvider;
@@ -74,4 +80,44 @@ export interface ProductSubscription {
   cancel_at_period_end: boolean;
   created_at: string;
   updated_at: string;
+}
+
+// The app registry: one row per external client integrating with this
+// payment system. Created only from the admin console -- there is no
+// self-signup.
+
+export type AppStatus = 'Active' | 'Disabled';
+
+// The id the built-in storefront and all pre-multi-tenancy rows belong to.
+export const BUILT_IN_STOREFRONT_APP_ID = '00000000-0000-0000-0000-000000000000';
+
+export interface App {
+  id: string;
+  name: string;
+  api_key_prefix: string;
+  webhook_url: string | null;
+  status: AppStatus;
+  created_at: string;
+  updated_at: string;
+}
+
+// Only ever returned by app creation and key rotation. The plaintext key is
+// not stored server-side and cannot be retrieved again.
+export interface AppWithSecrets extends App {
+  api_key: string;
+  webhook_secret: string;
+}
+
+export type WebhookDeliveryStatus = 'pending' | 'delivered' | 'failed';
+
+export interface WebhookDelivery {
+  id: string;
+  app_id: string;
+  event_type: string;
+  status: WebhookDeliveryStatus;
+  attempts: number;
+  last_error: string | null;
+  next_attempt_at: string;
+  delivered_at: string | null;
+  created_at: string;
 }

@@ -1,0 +1,225 @@
+# Integrating an external app
+
+This payment system can be driven by an app that isn't part of this
+repository. Your app keeps its own users and its own product decisions; this
+service owns the Stripe and PayPal integrations, the checkout state machine,
+stock, and the purchase/subscription records.
+
+Payments settle to **this deployment's** Stripe and PayPal accounts, not
+yours. You are a tenant of the catalog and the reporting, not of the merchant
+account — settlement between us is out of band.
+
+## 1. Get credentials
+
+Apps are created from the admin console (**Apps → New app**); there is no
+self-signup. You receive two secrets, shown exactly once:
+
+| Secret | Looks like | Used for |
+| --- | --- | --- |
+| API key | `psk_…` | Authenticating your requests |
+| Webhook signing secret | `whsec_…` | Verifying events we send you |
+
+The API key is stored only as a SHA-256 hash and cannot be recovered — if it
+is lost or leaked, rotate it from the console. Rotation invalidates the old
+key immediately and leaves the signing secret untouched.
+
+## 2. Call the API
+
+Base URL: `https://<host>/api/v1`. Send your key on every request:
+
+```
+X-API-Key: psk_…
+```
+
+`Authorization: Bearer psk_…` works identically, if that suits your HTTP
+client better.
+
+Every endpoint is scoped to your app. Another app's products, purchases and
+subscriptions are reported as `404 Not Found`, never as `403` — you cannot
+tell whether an id you don't own exists.
+
+### Catalog
+
+```
+GET    /api/v1/products              # your catalog
+GET    /api/v1/products/{id}
+POST   /api/v1/products              # create
+PUT    /api/v1/products/{id}         # update
+DELETE /api/v1/products/{id}         # archive (soft delete)
+```
+
+Creating a product:
+
+```jsonc
+POST /api/v1/products
+{
+  "name": "Pro plan",
+  "description": "Everything, monthly",
+  "price": 2500,              // minor units — 2500 = 25.00
+  "currency": "eur",
+  "stock_quantity": null,     // null = unlimited
+  "image_url": null,
+  "metadata": null,           // free-form JSON, echoed back untouched
+  "kind": "Recurring",        // "OneTime" (default) or "Recurring"
+  "billing_interval": "Month",
+  "billing_interval_count": 1,
+  "stripe_enabled": true,
+  "paypal_enabled": false,
+  "paypal_plan_id": null      // required when a Recurring product enables PayPal
+}
+```
+
+PayPal has no dynamic subscription pricing: create the billing plan in
+PayPal first and pass its id as `paypal_plan_id`.
+
+### One-time purchases
+
+```jsonc
+POST /api/v1/products/purchase
+{
+  "product_id": "…",
+  "user_id": "…",             // a UUID *you* choose, stable per end user
+  "quantity": 1,
+  "provider": "Stripe",       // or "Paypal"
+  "success_url": "https://yourapp.example/thanks",
+  "cancel_url": "https://yourapp.example/cart"
+}
+```
+
+Returns `{ purchase_id, provider, checkout_url, total_amount, currency }`.
+Redirect the buyer to `checkout_url`.
+
+`user_id` is opaque to us and only has to be unique **within your app** — two
+apps may reuse the same value without colliding.
+
+**Stripe** captures on approval; the purchase becomes `Completed` when
+Stripe's webhook reaches us. **PayPal** does not — after the buyer is
+redirected back, take the `token` query parameter and call:
+
+```
+POST /api/v1/products/purchases/paypal/{order_id}/capture
+```
+
+This is idempotent, so a page refresh or duplicate redirect is safe.
+
+### Subscriptions
+
+```jsonc
+POST /api/v1/products/subscribe
+{
+  "product_id": "…",
+  "user_id": "…",
+  "provider": "Stripe",
+  "success_url": "https://yourapp.example/thanks",
+  "cancel_url": "https://yourapp.example/plans",
+  "customer_email": "buyer@example.com"   // Stripe only; optional
+}
+```
+
+Returns `{ subscription_id, provider, checkout_url }`.
+
+### Reading state
+
+```
+GET /api/v1/products/purchases/{id}
+GET /api/v1/products/purchases/user/{user_id}
+GET /api/v1/products/subscriptions/{id}
+GET /api/v1/products/subscriptions/user/{user_id}
+```
+
+`PurchaseStatus` is one of `Pending`, `Completed`, `Failed`, `Canceled`,
+`Refunded`. `SubscriptionStatus` is one of `Pending`, `Active`, `PastDue`,
+`Canceled`, `Expired`.
+
+## 3. Receive events
+
+Register a webhook URL when your app is created (or later, from the console).
+Leave it blank to poll the endpoints above instead.
+
+We POST JSON:
+
+```jsonc
+{
+  "id": "b1f0…",                       // delivery id — use this to dedupe
+  "type": "purchase.completed",
+  "created_at": "2026-08-22T10:09:00Z",
+  "data": {
+    "purchase": { /* full purchase, including app_id and user_id */ },
+    "product":  { /* full product */ },
+    "user_id":  "…"
+  }
+}
+```
+
+Event types:
+
+| Type | Fires when |
+| --- | --- |
+| `purchase.completed` | Payment captured |
+| `purchase.failed` | Provider reported failure; stock is restored |
+| `purchase.canceled` | Purchase canceled; stock is restored |
+| `subscription.status_changed` | Any subscription status transition — carries `old_status` and `new_status` |
+
+There is deliberately no event for purchase *creation*: you made that call
+and already hold the response.
+
+### Verifying the signature
+
+Each request carries:
+
+```
+X-Payment-Signature: t=1787479703,v1=<hex hmac>
+X-Payment-Delivery-Id: <same as body id>
+```
+
+`v1` is `HMAC-SHA256(signing_secret, "{t}.{raw request body}")`, hex-encoded.
+Verify against the **raw** body, before any JSON parsing or re-serialization.
+
+```python
+import hmac, hashlib
+
+def verify(raw_body: bytes, header: str, secret: str) -> bool:
+    parts = dict(p.split("=", 1) for p in header.split(","))
+    expected = hmac.new(
+        secret.encode(), f"{parts['t']}.".encode() + raw_body, hashlib.sha256
+    ).hexdigest()
+    return hmac.compare_digest(expected, parts["v1"])
+```
+
+Reject a timestamp far from your own clock — signing includes `t` precisely
+so a captured request can't be replayed forever.
+
+### Delivery semantics
+
+Delivery is **at least once**: events are queued before any HTTP is
+attempted, so a receiver that is down gets a retry rather than a lost
+payment. Be idempotent on the event `id`.
+
+- Respond `2xx` to acknowledge. Anything else is a failure.
+- Retries use exponential backoff — 30s, 1m, 2m, 4m, 8m, 16m — then the
+  delivery is marked `failed` and abandoned.
+- A `4xx` other than `408`/`429` is treated as a permanent refusal and is not
+  retried; retrying an unchanged body wouldn't help.
+- Respond quickly: requests time out after 10 seconds. Acknowledge first, do
+  your work afterwards.
+
+Treat webhooks as a notification and the `GET` endpoints as the source of
+truth. An operator can see every delivery attempt, with its error, under
+**Apps → Recent webhook deliveries** in the console.
+
+## Operator notes
+
+New environment variables, all optional:
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `STOREFRONT_APP_ID` | all-zero UUID | Which app the bundled `/store` page sells for |
+| `CORS_ALLOWED_ORIGINS` | unset (CORS off) | Comma-separated origins allowed to call the API from a browser |
+| `RUST_LOG` | `info` | Log filter |
+
+The bundled storefront at `/store` is a browser page and cannot hold a secret,
+so it does not present an API key. It is scoped server-side to
+`STOREFRONT_APP_ID` and reaches the API on the unversioned `/api/products…`
+paths, which expose no catalog-write routes. A real browser-based
+integration should do the same: call this API from your own backend, and
+never ship an API key to a browser.

@@ -1,9 +1,12 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { api, ApiError } from '../api';
 import { useAuth } from '../auth';
+import { useApps } from '../useApps';
+import { BUILT_IN_STOREFRONT_APP_ID } from '../types';
 import type { BillingInterval, CreateProductInput, Product, ProductKind } from '../types';
 
 interface FormState {
+  app_id: string;
   name: string;
   description: string;
   price: string;
@@ -19,6 +22,7 @@ interface FormState {
 }
 
 const emptyForm: FormState = {
+  app_id: BUILT_IN_STOREFRONT_APP_ID,
   name: '',
   description: '',
   price: '',
@@ -35,6 +39,7 @@ const emptyForm: FormState = {
 
 function toFormState(product: Product): FormState {
   return {
+    app_id: product.app_id,
     name: product.name,
     description: product.description ?? '',
     price: String(product.price),
@@ -52,6 +57,7 @@ function toFormState(product: Product): FormState {
 
 export default function Products() {
   const { logout } = useAuth();
+  const { apps, appName } = useApps();
   const [products, setProducts] = useState<Product[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -59,12 +65,14 @@ export default function Products() {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [form, setForm] = useState<FormState>(emptyForm);
   const [saving, setSaving] = useState(false);
+  const [appFilter, setAppFilter] = useState('');
 
   const load = async () => {
     setLoading(true);
     setError(null);
     try {
-      const data = await api.get<{ products: Product[] }>('/products');
+      const query = appFilter ? `?app_id=${appFilter}` : '';
+      const data = await api.get<{ products: Product[] }>(`/admin/products${query}`);
       setProducts(data.products);
     } catch (err) {
       if (err instanceof ApiError && err.status === 401) {
@@ -80,7 +88,7 @@ export default function Products() {
   useEffect(() => {
     load();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [appFilter]);
 
   const openCreateForm = () => {
     setEditingId(null);
@@ -113,6 +121,7 @@ export default function Products() {
         });
       } else {
         const body: CreateProductInput = {
+          app_id: form.app_id,
           name: form.name,
           description: form.description || null,
           price: Number(form.price),
@@ -162,11 +171,46 @@ export default function Products() {
         <button onClick={openCreateForm}>New product</button>
       </div>
 
+      <div className="filters">
+        <label>
+          App
+          <select value={appFilter} onChange={(e) => setAppFilter(e.target.value)}>
+            <option value="">All</option>
+            {apps.map((app) => (
+              <option key={app.id} value={app.id}>
+                {app.name}
+              </option>
+            ))}
+          </select>
+        </label>
+      </div>
+
       {error && <p className="error-text">{error}</p>}
 
       {showForm && (
         <form className="card form-card" onSubmit={onSubmit}>
           <h2>{editingId ? 'Edit product' : 'New product'}</h2>
+
+          <label>
+            App
+            <select
+              required
+              disabled={editingId !== null}
+              value={form.app_id}
+              onChange={(e) => setForm({ ...form, app_id: e.target.value })}
+            >
+              {apps.map((app) => (
+                <option key={app.id} value={app.id}>
+                  {app.name}
+                </option>
+              ))}
+            </select>
+            {editingId === null && (
+              <span className="hint">
+                Only this app will be able to list or sell the product.
+              </span>
+            )}
+          </label>
 
           <label>
             Name
@@ -319,6 +363,7 @@ export default function Products() {
           <thead>
             <tr>
               <th>Name</th>
+              <th>App</th>
               <th>Kind</th>
               <th>Price</th>
               <th>Stock</th>
@@ -331,6 +376,7 @@ export default function Products() {
             {products.map((product) => (
               <tr key={product.id}>
                 <td>{product.name}</td>
+                <td>{appName(product.app_id)}</td>
                 <td>
                   {product.kind === 'Recurring'
                     ? `Recurring (${product.billing_interval_count}x/${product.billing_interval ?? 'Month'})`
@@ -361,7 +407,7 @@ export default function Products() {
             ))}
             {products.length === 0 && (
               <tr>
-                <td colSpan={7}>No products yet.</td>
+                <td colSpan={8}>No products yet.</td>
               </tr>
             )}
           </tbody>
