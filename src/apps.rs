@@ -2,9 +2,20 @@
 //!
 //! An "app" is one integrating client: it authenticates with an API key,
 //! owns its own slice of the product catalog, and only ever sees its own
-//! purchases and subscriptions. All apps share this deployment's Stripe and
-//! PayPal credentials, so funds settle to *our* accounts -- an app is a
-//! tenant of the catalog and the reporting, not of the merchant account.
+//! purchases and subscriptions.
+//!
+//! Two populations share this table, distinguished by `kind`:
+//! - `Integrator` apps (the original concept): admin-created only, no
+//!   self-signup, share this deployment's own Stripe/PayPal credentials --
+//!   funds settle to *our* accounts. An app is a tenant of the catalog and
+//!   the reporting, not of the merchant account.
+//! - `Seller` apps (added for self-service seller accounts, see
+//!   `crate::sellers`): provisioned automatically by `SellerService` on
+//!   signup, one per seller, purely so the seller's catalog can reuse the
+//!   product crate's existing `AppScope` isolation. Never issued a real API
+//!   key (see [`AppService::provision_seller_app`]) -- a seller
+//!   authenticates with their own session token instead, never an API key,
+//!   so there is nothing here for one to leak.
 //!
 //! Keys are stored only as a SHA-256 hash. The plaintext is returned exactly
 //! once, at creation or rotation, and is unrecoverable afterwards.
@@ -49,6 +60,15 @@ pub enum AppStatus {
     Disabled,
 }
 
+/// Distinguishes admin-created integrator apps from apps auto-provisioned
+/// for a self-service seller -- see the module doc comment.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, sqlx::Type)]
+#[sqlx(type_name = "app_kind", rename_all = "snake_case")]
+pub enum AppKind {
+    Integrator,
+    Seller,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, sqlx::FromRow)]
 pub struct App {
     pub id: Uuid,
@@ -58,6 +78,12 @@ pub struct App {
     pub api_key_prefix: String,
     pub webhook_url: Option<String>,
     pub status: AppStatus,
+    pub kind: AppKind,
+    /// Set only for `kind = Seller` -- which seller this catalog belongs to.
+    pub owner_seller_id: Option<Uuid>,
+    /// Public storefront URL segment (`/store/{slug}`). Set only for
+    /// `kind = Seller`.
+    pub slug: Option<String>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
@@ -138,47 +164,49 @@ impl AppService {
     /// Returns `None` for an unknown key *and* for a disabled app, so
     /// revoking access needs no key rotation. The lookup is by hash, so a
     /// database leak doesn't yield usable keys.
+    const APP_COLUMNS: &'static str =
+        "id, name, api_key_prefix, webhook_url, status, kind, owner_seller_id, slug, created_at, updated_at";
+
     pub async fn authenticate(&self, api_key: &str) -> Result<Option<App>, AppRegistryError> {
-        let app = sqlx::query_as::<_, App>(
-            r#"
-            SELECT id, name, api_key_prefix, webhook_url, status, created_at, updated_at
-            FROM apps
-            WHERE api_key_hash = $1 AND status = 'active'
-            "#,
-        )
-        .bind(hash_api_key(api_key))
-        .fetch_optional(&self.pool)
-        .await?;
+        let sql = format!(
+            "SELECT {} FROM apps WHERE api_key_hash = $1 AND status = 'active'",
+            Self::APP_COLUMNS
+        );
+        let app = sqlx::query_as::<_, App>(sqlx::AssertSqlSafe(sql.as_str()))
+            .bind(hash_api_key(api_key))
+            .fetch_optional(&self.pool)
+            .await?;
 
         Ok(app)
     }
 
-    pub async fn list(&self) -> Result<Vec<App>, AppRegistryError> {
-        let apps = sqlx::query_as::<_, App>(
-            r#"
-            SELECT id, name, api_key_prefix, webhook_url, status, created_at, updated_at
-            FROM apps
-            ORDER BY created_at ASC
-            "#,
-        )
-        .fetch_all(&self.pool)
-        .await?;
+    /// Lists apps, optionally restricted to one `kind`. The admin console
+    /// defaults to `Some(AppKind::Integrator)` so seller-provisioned rows
+    /// (one per signup) don't drown out the deliberately-vetted integrator
+    /// population it exists to manage -- see the module doc comment.
+    pub async fn list(&self, kind: Option<AppKind>) -> Result<Vec<App>, AppRegistryError> {
+        let sql = format!(
+            "SELECT {} FROM apps{} ORDER BY created_at ASC",
+            Self::APP_COLUMNS,
+            if kind.is_some() { " WHERE kind = $1" } else { "" },
+        );
+        let mut statement = sqlx::query_as::<_, App>(sqlx::AssertSqlSafe(sql.as_str()));
+        if let Some(kind) = kind {
+            statement = statement.bind(kind);
+        }
+
+        let apps = statement.fetch_all(&self.pool).await?;
 
         Ok(apps)
     }
 
     pub async fn get(&self, app_id: Uuid) -> Result<App, AppRegistryError> {
-        sqlx::query_as::<_, App>(
-            r#"
-            SELECT id, name, api_key_prefix, webhook_url, status, created_at, updated_at
-            FROM apps
-            WHERE id = $1
-            "#,
-        )
-        .bind(app_id)
-        .fetch_optional(&self.pool)
-        .await?
-        .ok_or(AppRegistryError::NotFound(app_id))
+        let sql = format!("SELECT {} FROM apps WHERE id = $1", Self::APP_COLUMNS);
+        sqlx::query_as::<_, App>(sqlx::AssertSqlSafe(sql.as_str()))
+            .bind(app_id)
+            .fetch_optional(&self.pool)
+            .await?
+            .ok_or(AppRegistryError::NotFound(app_id))
     }
 
     /// Where a delivery worker gets the signing key. Kept off [`App`] so the
@@ -227,6 +255,48 @@ impl AppService {
             api_key,
             webhook_secret,
         })
+    }
+
+    /// Provision the catalog-scope app for a newly signed-up seller.
+    ///
+    /// Deliberately NOT a thin wrapper around [`Self::create`]: that method
+    /// always issues a real, usable `psk_...` API key, which would silently
+    /// grant every seller full `/api/v1/*` integrator access and the
+    /// ability to register an arbitrary webhook URL -- neither of which a
+    /// seller signup should get for free. `api_key_hash`/`api_key_prefix`
+    /// get a per-row placeholder (unique so the `UNIQUE INDEX` on
+    /// `api_key_hash` doesn't collide across sellers, but never a valid
+    /// 64-hex-char SHA-256 digest so [`Self::authenticate`] can never match
+    /// it) -- the same trick [`Self::migrate`] uses for the built-in
+    /// storefront app, which likewise has no key of its own.
+    pub async fn provision_seller_app(
+        &self,
+        seller_id: Uuid,
+        name: &str,
+        slug: &str,
+    ) -> Result<App, AppRegistryError> {
+        let app_id = Uuid::new_v4();
+        let now = Utc::now();
+        let no_api_key_placeholder = format!("no-api-key:{app_id}");
+
+        sqlx::query(
+            r#"
+            INSERT INTO apps (id, name, api_key_hash, api_key_prefix, webhook_url, webhook_secret, status, kind, owner_seller_id, slug, created_at, updated_at)
+            VALUES ($1, $2, $3, $4, NULL, $5, 'active', 'seller', $6, $7, $8, $8)
+            "#,
+        )
+        .bind(app_id)
+        .bind(name)
+        .bind(&no_api_key_placeholder)
+        .bind(&no_api_key_placeholder)
+        .bind(generate_secret("whsec_"))
+        .bind(seller_id)
+        .bind(slug)
+        .bind(now)
+        .execute(&self.pool)
+        .await?;
+
+        self.get(app_id).await
     }
 
     pub async fn update(

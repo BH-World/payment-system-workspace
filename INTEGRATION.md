@@ -223,3 +223,50 @@ so it does not present an API key. It is scoped server-side to
 paths, which expose no catalog-write routes. A real browser-based
 integration should do the same: call this API from your own backend, and
 never ship an API key to a browser.
+
+## Self-service sellers
+
+Since this feature shipped, `apps` has a second population alongside
+integrator apps: every seller who signs up (`POST /api/seller/signup`) gets
+their own linked `apps` row (`kind = 'seller'`) purely so their catalog
+reuses the same isolation integrator apps get. **The "no self-signup"
+statement above applies only to `kind = 'integrator'` apps** — the admin
+console's app list defaults to showing only that population
+(`GET /api/admin/apps?kind=integrator`; pass `kind=seller` or `kind=all` to
+see the rest). A seller-kind app is never issued an API key, so it has no
+`/api/v1/*` access and nothing here for it to leak.
+
+Sellers authenticate with their own session token (`POST /api/seller/login`,
+`Authorization: Bearer <token>`, ~4h TTL) against `/api/seller/products`,
+`/api/seller/products/purchase`, etc. — the same handlers integrator apps
+use under `/api/v1`, just scoped by session instead of API key. A seller
+connects their own Stripe/PayPal account from `/api/seller/connect/...`
+(Stripe: classic OAuth; PayPal: Partner Referrals) so their sales settle
+directly to them instead of this deployment's own accounts — see the
+`Seller: bring-your-own-merchant-account` design notes in the repo's plan
+history for the full mechanism (destination charges / `payee.merchant_id`,
+no OAuth secrets ever stored, only the public connected-account id).
+
+Each seller also gets a public storefront at `/store/{slug}` (their own
+catalog only, read/purchase/subscribe — never catalog-write routes).
+
+New environment variables this feature requires (all required, following
+this repo's fail-fast-at-startup convention — see `src/main.rs`):
+
+| Variable | Purpose |
+| --- | --- |
+| `SELLER_TOKEN_SECRET` | HMAC key for seller session tokens (distinct from `ADMIN_TOKEN_SECRET`) |
+| `STRIPE_CONNECT_CLIENT_ID` | Platform's Stripe Connect OAuth client id (`ca_...`) — from Stripe Dashboard → Connect → OAuth settings, which must have OAuth explicitly enabled |
+| `STRIPE_CONNECT_REDIRECT_URI` | Must exactly match a redirect URI registered against the client id above |
+| `STRIPE_CONNECT_WEBHOOK_SECRET` | Signing secret for a *second* Stripe webhook endpoint (`/api/seller/connect/stripe/webhook`) subscribed to `account.application.deauthorized` — separate from `STRIPE_WEBHOOK_SECRET`, since each registered endpoint gets its own |
+| `PAYPAL_PARTNER_ID` | This platform's PayPal partner merchant id — requires PayPal partner approval first |
+| `PAYPAL_BN_CODE` | Partner attribution (BN) code PayPal issues on partner approval |
+| `PAYPAL_PARTNER_REFERRAL_RETURN_URL` | Where PayPal redirects a seller after onboarding (`/api/seller/connect/paypal/return`) |
+| `PAYPAL_PARTNER_WEBHOOK_ID` | A *second* PayPal webhook (`/api/seller/connect/paypal/webhook`) subscribed to `MERCHANT.ONBOARDING.COMPLETED` — separate from `PAYPAL_WEBHOOK_ID` |
+| `SELLER_FRONTEND_BASE_URL` (optional, defaults to same-origin relative paths) | Where to redirect a seller's browser back to after a connect flow, if the frontend is ever hosted elsewhere |
+
+**PayPal recurring subscriptions cannot route to a connected seller** —
+PayPal's Billing Plans/Subscriptions API has no equivalent of Orders v2's
+`payee.merchant_id`. A seller-owned app is rejected outright if it tries to
+enable PayPal on a `Recurring` product. Stripe subscriptions to a connected
+seller are fully supported.

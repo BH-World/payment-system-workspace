@@ -3,6 +3,11 @@ mod admin_auth;
 mod app_auth;
 mod app_webhooks;
 mod apps;
+mod seller_auth;
+mod seller_connect;
+mod seller_payment_accounts;
+mod seller_storefront;
+mod sellers;
 
 use std::sync::Arc;
 
@@ -21,6 +26,11 @@ use common::{SQLConnector, start_http_server};
 use paypal_payment::{PayPalGateway, PayPalHttpPresenter};
 use product::migration::ProductMigration;
 use product::{AppScope, DEFAULT_APP_ID, ProductHttpPresenter, ProductService};
+use seller_auth::{LoginAttemptLimiter, SellerAuthConfig};
+use seller_connect::SellerConnectConfig;
+use seller_payment_accounts::{AppPaymentAccountResolver, SellerPaymentAccountService};
+use seller_storefront::SlugResolver;
+use sellers::SellerService;
 use stripe_payment::migration::StripePaymentMigration;
 use stripe_payment::{
     PaymentHttpPresenter, PaymentService, StripeGateway, StripeRecurringBillingGateway,
@@ -65,6 +75,32 @@ async fn main() {
     let admin_token_secret =
         std::env::var("ADMIN_TOKEN_SECRET").expect("ADMIN_TOKEN_SECRET must be set");
 
+    // Self-service seller accounts (Stripe Connect + PayPal Partner
+    // onboarding). All required at startup like the vars above, following
+    // this repo's convention of failing fast rather than half-booting a
+    // deployment that can't actually serve the feature it claims to.
+    let seller_token_secret =
+        std::env::var("SELLER_TOKEN_SECRET").expect("SELLER_TOKEN_SECRET must be set");
+    let stripe_connect_client_id =
+        std::env::var("STRIPE_CONNECT_CLIENT_ID").expect("STRIPE_CONNECT_CLIENT_ID must be set");
+    let stripe_connect_redirect_uri = std::env::var("STRIPE_CONNECT_REDIRECT_URI")
+        .expect("STRIPE_CONNECT_REDIRECT_URI must be set");
+    let stripe_connect_webhook_secret = std::env::var("STRIPE_CONNECT_WEBHOOK_SECRET")
+        .expect("STRIPE_CONNECT_WEBHOOK_SECRET must be set");
+    let paypal_partner_id =
+        std::env::var("PAYPAL_PARTNER_ID").expect("PAYPAL_PARTNER_ID must be set");
+    let paypal_bn_code = std::env::var("PAYPAL_BN_CODE").expect("PAYPAL_BN_CODE must be set");
+    let paypal_partner_referral_return_url = std::env::var("PAYPAL_PARTNER_REFERRAL_RETURN_URL")
+        .expect("PAYPAL_PARTNER_REFERRAL_RETURN_URL must be set");
+    let paypal_partner_webhook_id = std::env::var("PAYPAL_PARTNER_WEBHOOK_ID")
+        .expect("PAYPAL_PARTNER_WEBHOOK_ID must be set");
+    // Where seller_connect redirects a browser back to after an
+    // OAuth/onboarding round trip. Left optional and defaulting to a
+    // relative path (same origin as this service) since the admin SPA is
+    // served from here directly -- only needed if the frontend is ever
+    // hosted elsewhere.
+    let seller_frontend_base = std::env::var("SELLER_FRONTEND_BASE_URL").unwrap_or_default();
+
     // Which app the bundled storefront at /store sells on behalf of. A
     // browser page can't hold a secret, so it can't present an API key —
     // instead it is scoped server-side to this one app. Defaults to the
@@ -91,8 +127,15 @@ async fn main() {
     AppService::migrate(&pool)
         .await
         .expect("Failed to run app registry migration");
+    // Must run after AppService::migrate: its ALTER TABLE statements add
+    // seller-linkage columns to `apps` and reference `sellers(id)`.
+    SellerService::migrate(&pool)
+        .await
+        .expect("Failed to run seller registry migration");
 
     let app_service = AppService::new(pool.clone());
+    let seller_service = SellerService::new(pool.clone(), app_service.clone());
+    let seller_payment_accounts = SellerPaymentAccountService::new(pool.clone());
 
     // stripe-payment and paypal-payment's own presenters stay mounted as
     // standalone, independently-testable surfaces (see their READMEs) — the
@@ -101,8 +144,13 @@ async fn main() {
     let stripe_http =
         PaymentHttpPresenter::new(Arc::new(stripe_service), stripe_webhook_secret.clone());
 
+    // The partner attribution header is applied to every request each of
+    // these gateways makes (see `PayPalGateway::with_partner_header`) --
+    // harmless on ordinary platform-account calls, and required for PayPal
+    // to attribute revenue-share on the seller-routed ones.
     let new_paypal_gateway = |client_id: String, client_secret: String| {
-        let gateway = PayPalGateway::new(client_id, client_secret);
+        let gateway = PayPalGateway::new(client_id, client_secret)
+            .with_partner_attribution_id(paypal_bn_code.clone());
         if paypal_live_mode {
             gateway.with_base_url("https://api-m.paypal.com".to_string())
         } else {
@@ -115,10 +163,12 @@ async fn main() {
     let paypal_http =
         PayPalHttpPresenter::new(Arc::new(paypal_standalone_gateway), paypal_webhook_id.clone());
 
+    let paypal_connect_gateway = new_paypal_gateway(paypal_client_id.clone(), paypal_client_secret.clone());
+
     let mut product_service = ProductService::new(
         pool.clone(),
         StripeGateway::new(stripe_secret_key.clone()),
-        StripeRecurringBillingGateway::new(stripe_secret_key),
+        StripeRecurringBillingGateway::new(stripe_secret_key.clone()),
         new_paypal_gateway(paypal_client_id, paypal_client_secret),
     );
 
@@ -129,6 +179,16 @@ async fn main() {
     product_service.register_callback(dispatcher.clone());
     product_service.register_subscription_callback(dispatcher.clone());
     dispatcher.spawn_retry_worker();
+
+    // Resolves an app's owning seller (if any) to their connected Stripe
+    // account id / PayPal merchant id, so purchases for a seller-owned app
+    // route to the seller instead of this deployment's own accounts. The
+    // product crate never learns what a "seller" is -- see
+    // `seller_payment_accounts::AppPaymentAccountResolver`.
+    product_service.register_payment_account_resolver(Arc::new(AppPaymentAccountResolver::new(
+        pool.clone(),
+        seller_payment_accounts.clone(),
+    )));
 
     let product_http = ProductHttpPresenter::new(
         Arc::new(product_service),
@@ -153,6 +213,56 @@ async fn main() {
             admin_auth_config,
             admin_auth::require_admin_token,
         ));
+
+    let seller_auth_config = SellerAuthConfig {
+        sellers: seller_service.clone(),
+        token_secret: seller_token_secret,
+        limiter: LoginAttemptLimiter::new(),
+    };
+
+    let seller_login_routes = Router::new()
+        .route("/seller/signup", post(seller_auth::signup))
+        .route("/seller/login", post(seller_auth::login))
+        .with_state(seller_auth_config.clone());
+
+    // A seller's own catalog: the exact same handlers an integrator app
+    // uses, but the scope comes from their session token instead of an API
+    // key -- see `seller_auth::require_seller_session`.
+    let seller_catalog_routes = Router::new()
+        .merge(product_http.app_routes())
+        .merge(product_http.app_catalog_routes())
+        .route_layer(middleware::from_fn_with_state(
+            seller_auth_config.clone(),
+            seller_auth::require_seller_session,
+        ));
+
+    let seller_connect_config = SellerConnectConfig {
+        accounts: seller_payment_accounts.clone(),
+        http_client: reqwest::Client::new(),
+        state_secret: seller_auth_config.token_secret.clone(),
+        frontend_redirect_base: seller_frontend_base,
+        stripe_secret_key,
+        stripe_connect_client_id,
+        stripe_connect_redirect_uri,
+        stripe_connect_webhook_secret,
+        paypal_gateway: Arc::new(paypal_connect_gateway),
+        paypal_partner_id,
+        paypal_partner_referral_return_url,
+        paypal_partner_webhook_id,
+    };
+
+    let seller_connect_authenticated_routes =
+        seller_connect::authenticated_routes(seller_connect_config.clone()).route_layer(
+            middleware::from_fn_with_state(seller_auth_config, seller_auth::require_seller_session),
+        );
+    let seller_connect_public_routes = seller_connect::public_routes(seller_connect_config);
+
+    // Every seller's own storefront, resolved dynamically from the URL
+    // slug rather than a fixed app id -- see `seller_storefront`. Built
+    // from `app_routes()` only; never merge `app_catalog_routes()` into
+    // this mount.
+    let seller_storefront_routes =
+        seller_storefront::routes(product_http.app_routes(), SlugResolver::new(pool.clone()));
 
     // The bundled storefront keeps its original unversioned paths and no
     // credential; it is scoped to a fixed app instead.
@@ -179,7 +289,12 @@ async fn main() {
         .merge(product_http.webhook_routes())
         .merge(protected_admin_routes)
         .merge(admin_login_routes)
-        .nest("/v1", external_app_routes);
+        .merge(seller_login_routes)
+        .merge(seller_connect_authenticated_routes)
+        .merge(seller_connect_public_routes)
+        .merge(seller_storefront_routes)
+        .nest("/v1", external_app_routes)
+        .nest("/seller", seller_catalog_routes);
 
     let api = match cors_layer() {
         Some(cors) => api.layer(cors),

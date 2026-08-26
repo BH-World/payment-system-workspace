@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import { useAuth } from '../auth';
 
 export default function Login() {
@@ -40,6 +40,10 @@ export default function Login() {
         <button type="submit" disabled={submitting}>
           {submitting ? 'Signing in…' : 'Sign in'}
         </button>
+        <p className="hint">
+          Looking to sell your own products? <Link to="/signup">Create a seller account</Link>{' '}
+          instead.
+        </p>
       </form>
     </div>
   );
