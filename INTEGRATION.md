@@ -65,12 +65,46 @@ POST /api/v1/products
   "billing_interval_count": 1,
   "stripe_enabled": true,
   "paypal_enabled": false,
-  "paypal_plan_id": null      // required when a Recurring product enables PayPal
+  "paypal_plan_id": null      // optional even for Recurring + PayPal — see below
 }
 ```
 
-PayPal has no dynamic subscription pricing: create the billing plan in
-PayPal first and pass its id as `paypal_plan_id`.
+PayPal has no dynamic subscription pricing, so a `Recurring` product that
+enables PayPal needs a billing plan behind it. You do **not** have to create
+that plan yourself: leave `paypal_plan_id` as `null` and we build the PayPal
+Catalog Product + Billing Plan from the product's own `name`, `description`,
+`price`, `currency` and billing interval. This happens on both `POST` and
+`PUT`, so enabling PayPal on a product that already exists works too. The
+generated id is stored on the product and comes back on subsequent `GET`s.
+
+Pass a `paypal_plan_id` only to reuse a plan you already built in PayPal
+yourself — an explicit id is always trusted over auto-creating a new plan.
+
+One exception: an app owned by a self-service seller cannot enable PayPal on
+a `Recurring` product at all, auto-created plan or not — see
+[Self-service sellers](#self-service-sellers).
+
+`billing_interval: "Year"` maps to a yearly PayPal plan; anything else maps
+to monthly.
+
+> **PayPal plan pricing is immutable once created.** Changing `price`,
+> `currency` or the billing interval on a product that is already linked to
+> a PayPal plan does not rewrite that plan — the old plan keeps its original
+> pricing. Create a new product if you need to reprice a live PayPal
+> subscription.
+
+`stripe_enabled` and `paypal_enabled` gate checkout per provider, and both
+are omittable — but they do **not** default the same way. `stripe_enabled`
+defaults to `true`, `paypal_enabled` to `false`, so a product created without
+mentioning the flags accepts Stripe and rejects PayPal. Starting a purchase or
+a subscription with a provider the product does not have enabled fails up
+front with:
+
+```
+400 {"error":"Provider not enabled for this product"}
+```
+
+Send both flags explicitly rather than relying on the defaults.
 
 ### One-time purchases
 
@@ -117,6 +151,17 @@ POST /api/v1/products/subscribe
 ```
 
 Returns `{ subscription_id, provider, checkout_url }`.
+
+A PayPal subscription needs the product's billing plan to already exist.
+Normally it does — it is created the moment PayPal is enabled on the product
+(see above). A product predating that behaviour can still carry
+`paypal_enabled: true` with no plan, and reports:
+
+```
+400 {"error":"PayPal plan id is required for this recurring product"}
+```
+
+A single `PUT` on that product fixes it by creating the missing plan.
 
 ### Reading state
 
