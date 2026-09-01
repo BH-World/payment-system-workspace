@@ -163,6 +163,49 @@ Normally it does — it is created the moment PayPal is enabled on the product
 
 A single `PUT` on that product fixes it by creating the missing plan.
 
+### Cancelling a subscription
+
+```jsonc
+POST /api/v1/products/subscriptions/{id}/cancel
+{
+  "at_period_end": true    // optional; the whole body is optional too
+}
+```
+
+Returns the updated subscription. Idempotent — cancelling an already
+`Canceled` or `Expired` subscription is a no-op that returns the current
+state.
+
+The two providers genuinely differ here, and your users will notice:
+
+- **Stripe** honours `at_period_end`. With `true` (the default) the
+  subscription keeps running to the end of the period the user already paid
+  for; the response still reads `"status": "Active"`, now with
+  `"cancel_at_period_end": true`, and the status only becomes `Canceled`
+  later — you learn about it through `subscription.status_changed`. With
+  `false` it ends immediately and the response already says `Canceled`.
+- **PayPal** has no equivalent toggle; its API always cancels immediately.
+  `at_period_end` is accepted but cannot be honoured, and the status always
+  comes back `Canceled`. **Letting the user keep what they already paid for
+  is your job, not ours** — do not revoke entitlement on the event alone if
+  you sold them a period.
+
+A subscription whose checkout was never completed has no provider-side id
+yet and cannot be cancelled upstream:
+
+```
+409 {"error":"Subscription has not been confirmed by the provider yet"}
+```
+
+There is no resume endpoint. Stripe can reverse a pending
+`cancel_at_period_end`, PayPal cannot, so the capability would exist for
+only one provider; re-subscribing works for both.
+
+> `cancel_at_period_end` is only written by this endpoint. A cancellation
+> the user performs in Stripe's own billing portal still arrives as a
+> `subscription.status_changed` event, but the flag on our record is not
+> updated ahead of it.
+
 ### Reading state
 
 ```
