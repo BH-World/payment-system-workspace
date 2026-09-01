@@ -64,7 +64,7 @@ jobs:
       - name: Ship binary and frontend build to server
         run: |
           ssh -i ~/.ssh/deploy_key "${{ secrets.SERVER_USER }}@${{ secrets.SERVER_HOST }}" \
-            "mkdir -p /home/ubuntu/payment-system-workspace/front/admin"
+            "mkdir -p /home/ubuntu/payment-system-workspace/front/admin /home/ubuntu/payment-system-workspace/target/release"
           scp -i ~/.ssh/deploy_key target/release/payment_service \
             "${{ secrets.SERVER_USER }}@${{ secrets.SERVER_HOST }}:/home/ubuntu/payment-system-workspace/target/release/payment_service.new"
           rsync -avz --delete -e "ssh -i ~/.ssh/deploy_key" front/admin/dist/ \
